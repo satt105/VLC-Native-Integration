@@ -1,0 +1,16 @@
+#pragma once
+
+#define PLUGIN_SHORTNAME        "@PLUGIN_SHORTNAME@"
+#define PLUGIN_DESCRIPTION      "Windows native integration"
+#define PLUGIN_FILE_DESCRIPTION "Windows native integration for VLC media player"
+#define PLUGIN_PRODUCT_NAME     "@PROJECT_NAME@"
+#define PLUGIN_FILENAME         "@PLUGIN_TARGET_NAME@.dll"
+#define PLUGIN_AUTHOR           "Thomas Bouret (satt105)"
+#define PLUGIN_COPYRIGHT        "Copyright (C) 2026 " PLUGIN_AUTHOR ". Free software under the GPLv3."
+
+#define PLUGIN_VERSION_MAJOR @PROJECT_VERSION_MAJOR@
+#define PLUGIN_VERSION_MINOR @PROJECT_VERSION_MINOR@
+#define PLUGIN_VERSION_PATCH @PROJECT_VERSION_PATCH@
+#define PLUGIN_VERSION_STR   "@PROJECT_VERSION@"
+
+#define PLUGIN_BUILD_ID      "@PLUGIN_BUILD_ID@"

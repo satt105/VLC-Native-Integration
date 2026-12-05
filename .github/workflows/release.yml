@@ -1,0 +1,88 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write  # needed to create the GitHub release
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+
+    env:
+      PLUGIN_BUILD_ID: ${{ github.sha }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag matches CMakeLists.txt
+        shell: powershell
+        run: |
+          $version = [regex]::Match((Get-Content CMakeLists.txt -Raw), '(?m)^\s+VERSION\s+(\d+\.\d+\.\d+)\s*$').Groups[1].Value
+          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "CMakeLists.txt says $version, the tag says $env:GITHUB_REF_NAME" }
+
+      # The VLC SDKs land in .sdk/ (see cmake/VlcSdk.cmake); keep them between runs.
+      - name: Cache the VLC SDKs
+        uses: actions/cache@v4
+        with:
+          path: |
+            .sdk
+            !.sdk/downloads
+          key: vlc-sdk-release-${{ hashFiles('cmake/VlcSdk.cmake') }}
+
+      - name: Build
+        shell: powershell
+        run: |
+          foreach ($arch in 'x64', 'x86') {
+            powershell -NoProfile -ExecutionPolicy Bypass -File tools/build.ps1 -Arch $arch
+            if ($LASTEXITCODE) { throw "$arch build failed" }
+          }
+
+      - name: Package
+        shell: powershell
+        run: ./tools/package.ps1 -Version $env:GITHUB_REF_NAME -Arch x64, x86
+
+      # Not every hosted Windows image ships Inno Setup.
+      - name: Install Inno Setup
+        shell: powershell
+        run: |
+          if (-not (Get-Command ISCC.exe -ErrorAction SilentlyContinue) -and -not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE) { throw "choco install innosetup failed ($LASTEXITCODE)" }
+          }
+
+      - name: Installer
+        shell: powershell
+        run: ./tools/make-installer.ps1
+
+      - name: Checksums
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem dist/* -Include *.exe, *.zip | Sort-Object Name
+          if (-not $files) { throw 'Nothing to release in dist/' }
+          $files | ForEach-Object { "$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())  $($_.Name)" } |
+            Set-Content dist/SHA256SUMS.txt -Encoding utf8NoBOM
+          Get-Content dist/SHA256SUMS.txt
+
+      # Creates the release with notes generated from the commits since the previous tag,
+      # or, when the workflow is re-run, replaces the files of the release that already exists.
+      - name: Publish the GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $assets = @(Get-ChildItem dist/* -Include *.exe, *.zip, SHA256SUMS.txt | ForEach-Object FullName)
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG @assets --clobber
+          } else {
+            gh release create $env:TAG @assets --verify-tag --title "VLC Native Integration $env:TAG" --generate-notes
+          }
+          if ($LASTEXITCODE) { throw "gh release failed ($LASTEXITCODE)" }

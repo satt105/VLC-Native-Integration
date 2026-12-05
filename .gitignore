@@ -1,0 +1,16 @@
+# Build output and downloaded VLC SDKs
+/build/
+/dist/
+/out/
+/.sdk/
+
+# Editors
+/.vs/
+/.vscode/*
+!/.vscode/extensions.json
+!/.vscode/settings.json
+/.idea/
+CMakeUserPresets.json
+
+# Local reference material (not part of the project)
+/vlc/

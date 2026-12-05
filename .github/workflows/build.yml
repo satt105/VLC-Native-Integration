@@ -1,0 +1,47 @@
+name: Build
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, x86]
+
+    env:
+      PLUGIN_BUILD_ID: ${{ github.sha }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # The VLC SDKs land in .sdk/ (see cmake/VlcSdk.cmake); keep them between runs.
+      - name: Cache the VLC SDKs
+        uses: actions/cache@v4
+        with:
+          path: |
+            .sdk
+            !.sdk/downloads
+          key: vlc-sdk-${{ matrix.arch }}-${{ hashFiles('cmake/VlcSdk.cmake') }}
+
+      - name: Build
+        shell: powershell
+        run: ./tools/build.ps1 -Arch ${{ matrix.arch }}
+
+      - name: Upload plugin
+        uses: actions/upload-artifact@v4
+        with:
+          name: libwinintegration_plugin_${{ matrix.arch }}
+          path: |
+            build/${{ matrix.arch }}-release/libwinintegration_plugin.dll
+            build/${{ matrix.arch }}-release/libwinintegration_plugin.pdb
+          if-no-files-found: error
