@@ -1,14 +1,28 @@
 name: Release
 
+# Every push to main publishes a GitHub release.
+#
+# Version picked for the release:
+#   - VERSION in CMakeLists.txt, if no release has that version (or a higher one) yet;
+#   - otherwise the latest release with its patch number + 1 (1.0.0 -> 1.0.1 -> 1.0.2...).
+# To publish a minor or major version, raise VERSION in CMakeLists.txt (e.g. 1.1.0) and push.
+# The chosen version is written into CMakeLists.txt on the runner only (nothing is committed),
+# so the DLL, the installer and the release always carry the same number.
 on:
   push:
-    tags: ['v*.*.*']
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+      - '.gitignore'
+  workflow_dispatch:
 
 permissions:
-  contents: write  # needed to create the GitHub release
+  contents: write  # needed to create the tag and the GitHub release
 
+# One release at a time, so two quick pushes never get the same version.
 concurrency:
-  group: release-${{ github.ref_name }}
+  group: release
   cancel-in-progress: false
 
 jobs:
@@ -20,12 +34,40 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # all tags, to find the latest release
 
-      - name: Check the tag matches CMakeLists.txt
-        shell: powershell
+      - name: Pick the version
+        id: version
+        shell: pwsh
         run: |
-          $version = [regex]::Match((Get-Content CMakeLists.txt -Raw), '(?m)^\s+VERSION\s+(\d+\.\d+\.\d+)\s*$').Groups[1].Value
-          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "CMakeLists.txt says $version, the tag says $env:GITHUB_REF_NAME" }
+          $pattern = '(?m)^(\s+VERSION\s+)(\d+\.\d+\.\d+)(\s*)$'
+          $cmake = Get-Content CMakeLists.txt -Raw
+          $match = [regex]::Match($cmake, $pattern)
+          if (-not $match.Success) { throw 'Could not read the project version from CMakeLists.txt' }
+          $base = [version]$match.Groups[2].Value
+
+          # A re-run of this workflow on a commit that already has its release keeps that version.
+          $here = @(git tag --points-at HEAD | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' })
+          if ($here) {
+            $version = [version]$here[0].Substring(1)
+          } else {
+            $latest = git tag --list 'v*' |
+              Where-Object { $_ -match '^v\d+\.\d+\.\d+$' } |
+              ForEach-Object { [version]$_.Substring(1) } |
+              Sort-Object -Descending | Select-Object -First 1
+            if (-not $latest -or $base -gt $latest) {
+              $version = $base
+            } else {
+              $version = [version]::new($latest.Major, $latest.Minor, $latest.Build + 1)
+            }
+          }
+
+          $cmake = [regex]::Replace($cmake, $pattern, "`${1}$version`${3}")
+          Set-Content CMakeLists.txt $cmake -NoNewline
+          Write-Host "Version: $version (CMakeLists.txt: $base)"
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=v$version" >> $env:GITHUB_OUTPUT
 
       # The VLC SDKs land in .sdk/ (see cmake/VlcSdk.cmake); keep them between runs.
       - name: Cache the VLC SDKs
@@ -46,7 +88,7 @@ jobs:
 
       - name: Package
         shell: powershell
-        run: ./tools/package.ps1 -Version $env:GITHUB_REF_NAME -Arch x64, x86
+        run: ./tools/package.ps1 -Version ${{ steps.version.outputs.tag }} -Arch x64, x86
 
       # Not every hosted Windows image ships Inno Setup.
       - name: Install Inno Setup
@@ -70,19 +112,29 @@ jobs:
             Set-Content dist/SHA256SUMS.txt -Encoding utf8NoBOM
           Get-Content dist/SHA256SUMS.txt
 
-      # Creates the release with notes generated from the commits since the previous tag,
-      # or, when the workflow is re-run, replaces the files of the release that already exists.
+      # Creates the tag on the pushed commit and the release, with the list of commits since the
+      # previous release as notes; on a re-run, replaces the files of the existing release.
+      # (--generate-notes only lists merged pull requests, so it stays empty with direct pushes.)
       - name: Publish the GitHub release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
+          # 'gh release view' fails when the release does not exist yet: that is expected, don't stop.
+          $PSNativeCommandUseErrorActionPreference = $false
           $assets = @(Get-ChildItem dist/* -Include *.exe, *.zip, SHA256SUMS.txt | ForEach-Object FullName)
           gh release view $env:TAG *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $env:TAG @assets --clobber
           } else {
-            gh release create $env:TAG @assets --verify-tag --title "VLC Native Integration $env:TAG" --generate-notes
+            $prev = git tag --list 'v*' --merged HEAD --sort=-v:refname |
+              Where-Object { $_ -match '^v\d+\.\d+\.\d+$' -and $_ -ne $env:TAG } | Select-Object -First 1
+            $range = if ($prev) { "$prev..HEAD" } else { 'HEAD' }
+            $notes = @('## Changes', '') + @(git log $range --no-merges --pretty=format:'- %s (%h)')
+            if ($prev) { $notes += '', "**Full changelog:** https://github.com/$env:GITHUB_REPOSITORY/compare/$prev...$env:TAG" }
+            $notesFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+            $notes -join "`n" | Set-Content $notesFile -Encoding utf8NoBOM
+            gh release create $env:TAG @assets --target $env:GITHUB_SHA --title "VLC Native Integration $env:TAG" --notes-file $notesFile
           }
           if ($LASTEXITCODE) { throw "gh release failed ($LASTEXITCODE)" }
